@@ -87,6 +87,8 @@ namespace LiveCaptionsTranslator.models
         }
 
         private string apiUrl = "http://localhost:11434";
+        private int numCtx = 1024;
+        private int numPredict = 128;
 
         // -1 keeps the model loaded; 600 unloaded it after 10 idle minutes and the next requests timed out while reloading.
         public int keep_alive = -1;
@@ -107,6 +109,26 @@ namespace LiveCaptionsTranslator.models
             {
                 apiUrl = value;
                 OnPropertyChanged("ApiUrl");
+            }
+        }
+        // Context window passed to Ollama `options.num_ctx` (0 = use model default). Keeping it compact saves shared VRAM.
+        public int NumCtx
+        {
+            get => numCtx;
+            set
+            {
+                numCtx = value <= 0 ? 0 : Math.Clamp(value, 512, 32768);
+                OnPropertyChanged("NumCtx");
+            }
+        }
+        // Output token cap passed to Ollama `options.num_predict` (0 = unlimited). Prevents runaway repetition.
+        public int NumPredict
+        {
+            get => numPredict;
+            set
+            {
+                numPredict = value <= 0 ? 0 : Math.Clamp(value, 32, 2048);
+                OnPropertyChanged("NumPredict");
             }
         }
     }

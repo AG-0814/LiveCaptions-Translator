@@ -18,6 +18,8 @@ namespace LiveCaptionsTranslator.models
         private int maxIdleInterval = 50;
         private int maxSyncInterval = 3;
         private int translateTimeout = 12;
+        private int maxQueueWaitSeconds = 10;
+        private bool completeSentencesOnly = false;
         private int numContexts = 2;
         private int displaySentences = 1;
         private bool contextAware = false;
@@ -34,7 +36,15 @@ namespace LiveCaptionsTranslator.models
         private Dictionary<string, List<TranslateAPIConfig>> configs;
         private Dictionary<string, int> configIndices;
 
-        public int MaxIdleInterval => maxIdleInterval;
+        public int MaxIdleInterval
+        {
+            get => maxIdleInterval;
+            set
+            {
+                maxIdleInterval = Math.Clamp(value, 10, 500);
+                OnPropertyChanged("MaxIdleInterval");
+            }
+        }
         public int MaxSyncInterval
         {
             get => maxSyncInterval;
@@ -44,7 +54,7 @@ namespace LiveCaptionsTranslator.models
                 OnPropertyChanged("MaxSyncInterval");
             }
         }
-        // Seconds before a translate API request is given up.
+        // Seconds before an in-flight translate API request is given up (pure inference timeout).
         public int TranslateTimeout
         {
             get => translateTimeout;
@@ -52,6 +62,26 @@ namespace LiveCaptionsTranslator.models
             {
                 translateTimeout = Math.Clamp(value, 5, 30);
                 OnPropertyChanged("TranslateTimeout");
+            }
+        }
+        // Seconds a queued sentence may wait before inference starts; older items are dropped at zero GPU cost.
+        public int MaxQueueWaitSeconds
+        {
+            get => maxQueueWaitSeconds;
+            set
+            {
+                maxQueueWaitSeconds = Math.Clamp(value, 3, 30);
+                OnPropertyChanged("MaxQueueWaitSeconds");
+            }
+        }
+        // When true, skip mid-speech partial previews and only translate complete sentences, forced splits, and post-pause flushes.
+        public bool CompleteSentencesOnly
+        {
+            get => completeSentencesOnly;
+            set
+            {
+                completeSentencesOnly = value;
+                OnPropertyChanged("CompleteSentencesOnly");
             }
         }
         public int NumContexts

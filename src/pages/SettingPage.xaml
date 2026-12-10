@@ -99,7 +99,7 @@
                 <TextBlock
                     Margin="2.5,0,0,5"
                     Text="API Timeout (seconds)"
-                    ToolTip="A translation that takes longer than this is dropped and shown as an error. Longer keeps slow sentences; shorter drops stale ones." />
+                    ToolTip="Pure inference timeout once a request enters the active slot. Longer keeps slow sentences; shorter aborts stuck inferences." />
                 <StackPanel Orientation="Horizontal">
                     <Slider
                         Width="200"
@@ -314,6 +314,40 @@
                         </TextBlock>
                     </ui:Flyout>
                 </StackPanel>
+            </StackPanel>
+
+            <StackPanel Margin="15,10,0,0" Orientation="Vertical">
+                <TextBlock
+                    Margin="2.5,0,0,5"
+                    Text="Complete Only"
+                    ToolTip="Skip mid-speech partial previews; only translate complete sentences, forced splits, and post-pause flushes. Recommended for local models." />
+                <ui:ToggleSwitch
+                    Width="90"
+                    Height="30"
+                    Padding="10,4,10,7"
+                    IsChecked="{Binding CompleteSentencesOnly, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                    OffContent="Off"
+                    OnContent="On" />
+            </StackPanel>
+
+            <StackPanel Margin="15,10,0,0" Orientation="Vertical">
+                <TextBlock
+                    Margin="2.5,0,0,5"
+                    Text="Queue Limit (s)"
+                    ToolTip="Drop queued sentences that waited longer than this before inference starts (0 ms GPU cost), preventing timeout cascades." />
+                <ui:NumberBox
+                    Width="110"
+                    Height="30"
+                    Padding="10,4,10,7"
+                    FontSize="13.3"
+                    ClearButtonEnabled="False"
+                    AcceptsExpression="False"
+                    SpinButtonPlacementMode="Inline"
+                    Maximum="30"
+                    Minimum="3"
+                    LargeChange="1"
+                    SmallChange="1"
+                    Value="{Binding MaxQueueWaitSeconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
             </StackPanel>
         </StackPanel>
     </Grid>

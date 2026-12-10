@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -52,6 +54,13 @@ namespace LiveCaptionsTranslator.apis
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
+        // Dedicated client for streaming responses (Ollama), where timeout must span both headers and NDJSON reading.
+        private static readonly HttpClient streamClient = new HttpClient
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        // Cache of Ollama model names confirmed not to accept the `think` parameter (HTTP 400 fallback).
+        private static readonly ConcurrentDictionary<string, byte> ollamaNoThinkModels = new(StringComparer.OrdinalIgnoreCase);
         private static int TimeoutSeconds => Translator.Setting?.TranslateTimeout ?? 12;
 
         private class SettingTimeoutHandler : DelegatingHandler
@@ -152,16 +161,64 @@ namespace LiveCaptionsTranslator.apis
                 return $"[ERROR] Translation Failed: HTTP Error - {response.StatusCode}";
         }
 
-        public static async Task<string> Ollama(string text, CancellationToken token = default)
+        private static bool ShouldSendOllamaThink(string modelName)
         {
-            var config = Translator.Setting["Ollama"] as OllamaConfig;
-            string language = OllamaConfig.SupportedLanguages.TryGetValue(
-                Translator.Setting.TargetLanguage, out var langValue) ? langValue : Translator.Setting.TargetLanguage;
-            string apiUrl = TextUtil.NormalizeUrl(config.ApiUrl + "/api/chat");
+            if (string.IsNullOrWhiteSpace(modelName) || ollamaNoThinkModels.ContainsKey(modelName))
+                return false;
+
+            string lower = modelName.ToLowerInvariant();
+            string[] knownNoThink =
+            [
+                "translategemma", "hy-mt", "sakura", "ministral", "mistral",
+                "gemma2", "gemma3", "llama3", "qwen2", "aya", "nllb"
+            ];
+            foreach (var prefix in knownNoThink)
+            {
+                if (lower.Contains(prefix))
+                    return false;
+            }
+            return true;
+        }
+
+        private static (string Name, string Code) DescribeLanguage(string code)
+        {
+            return code switch
+            {
+                "zh-TW" => ("Traditional Chinese", "zh-TW"),
+                "zh-CN" => ("Simplified Chinese", "zh-CN"),
+                "zh" => ("Chinese", "zh"),
+                "en-US" or "en-GB" or "en" => ("English", "en"),
+                "ja-JP" or "ja" => ("Japanese", "ja"),
+                "ko-KR" or "ko" => ("Korean", "ko"),
+                "fr-FR" or "fr" => ("French", "fr"),
+                "es-ES" or "es" => ("Spanish", "es"),
+                "pt-BR" or "pt" => ("Portuguese", "pt"),
+                "ru-RU" or "ru" => ("Russian", "ru"),
+                "th-TH" or "th" => ("Thai", "th"),
+                _ => (code, code),
+            };
+        }
+
+        private static List<BaseLLMConfig.Message> BuildOllamaMessages(string modelName, string text, string targetLanguage)
+        {
+            // TranslateGemma expects a single user turn with its official template and no separate system role.
+            if (modelName.Contains("translategemma", StringComparison.OrdinalIgnoreCase))
+            {
+                string srcCode = SplitRules.DetectLanguage(text);
+                var (srcName, srcTag) = DescribeLanguage(srcCode);
+                var (tgtName, tgtTag) = DescribeLanguage(targetLanguage);
+                string promptText =
+                    $"You are a professional {srcName} ({srcTag}) to {tgtName} ({tgtTag}) translator. " +
+                    $"Your goal is to accurately convey the meaning and nuances of the original {srcName} text " +
+                    $"while adhering to {tgtName} grammar, vocabulary, and cultural sensitivities. " +
+                    $"Produce only the {tgtName} translation, without any additional explanations or commentary.\n\n" +
+                    $"Please translate the following {srcName} text into {tgtName}:\n\n\n{text}";
+                return [new BaseLLMConfig.Message { role = "user", content = promptText }];
+            }
 
             var messages = new List<BaseLLMConfig.Message>
             {
-                new BaseLLMConfig.Message { role = "system", content = string.Format(Prompt, language) },
+                new BaseLLMConfig.Message { role = "system", content = string.Format(Prompt, targetLanguage) },
                 new BaseLLMConfig.Message { role = "user", content = $"🔤 {text} 🔤" }
             };
 
@@ -170,7 +227,7 @@ namespace LiveCaptionsTranslator.apis
                 foreach (var entry in Translator.Caption.AwareContexts)
                 {
                     string translatedText = entry.TranslatedText;
-                    if (translatedText.Contains("[ERROR]") || translatedText.Contains("[WARNING]"))
+                    if (translatedText.Contains("[ERROR]") || translatedText.Contains("[WARNING]") || translatedText.Contains("[SKIPPED]"))
                         continue;
                     translatedText = RegexPatterns.NoticePrefix().Replace(translatedText, "");
 
@@ -181,38 +238,126 @@ namespace LiveCaptionsTranslator.apis
                 }
             }
 
-            var requestData = LLMRequestDataFactory.Create("Ollama", config.ModelName, messages, config.Temperature);
-            requestData.keep_alive = config.keep_alive;
-            string jsonContent = JsonSerializer.Serialize(requestData, requestData.GetType());
-            var content = new StringContent(jsonContent, Encoding.UTF8, "application/json");
-            client.DefaultRequestHeaders.Clear();
+            return messages;
+        }
 
-            HttpResponseMessage response;
-            try
+        public static async Task<string> Ollama(string text, CancellationToken token = default)
+        {
+            var config = Translator.Setting["Ollama"] as OllamaConfig;
+            string language = OllamaConfig.SupportedLanguages.TryGetValue(
+                Translator.Setting.TargetLanguage, out var langValue) ? langValue : Translator.Setting.TargetLanguage;
+            string apiUrl = TextUtil.NormalizeUrl(config.ApiUrl + "/api/chat");
+            var messages = BuildOllamaMessages(config.ModelName, text, language);
+
+            int? numCtx = config.NumCtx > 0
+                ? (Translator.Setting.ContextAware ? Math.Max(config.NumCtx, 2048) : config.NumCtx)
+                : null;
+            int? numPredict = config.NumPredict > 0 ? config.NumPredict : null;
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
+
+            bool sendThink = ShouldSendOllamaThink(config.ModelName);
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                response = await client.PostAsync(apiUrl, content, token);
-            }
-            catch (OperationCanceledException ex)
-            {
-                if (ex.Message.StartsWith("The request"))
+                var requestData = new OllamaRequestData(config.ModelName, messages, config.Temperature)
+                {
+                    keep_alive = config.keep_alive,
+                    stream = true,
+                    think = sendThink ? false : null,
+                };
+                requestData.options.num_ctx = numCtx;
+                requestData.options.num_predict = numPredict;
+
+                string jsonContent = JsonSerializer.Serialize(requestData);
+                using var request = new HttpRequestMessage(HttpMethod.Post, apiUrl)
+                {
+                    Content = new StringContent(jsonContent, Encoding.UTF8, "application/json")
+                };
+
+                HttpResponseMessage response;
+                try
+                {
+                    response = await streamClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
                     return $"[ERROR] Translation Failed: The request was canceled due to timeout (> {TimeoutSeconds} seconds), " +
                            $"please use a faster API or check network connection.";
-                throw;
-            }
-            catch (Exception ex)
-            {
-                return $"[ERROR] Translation Failed: {ex.Message}";
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    return $"[ERROR] Translation Failed: {ex.Message}";
+                }
+
+                using (response)
+                {
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        string errorBody = string.Empty;
+                        try { errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token); }
+                        catch { }
+
+                        // Auto-fallback if Ollama rejects `think` for a non-thinking model.
+                        if (attempt == 0 && sendThink && response.StatusCode == HttpStatusCode.BadRequest &&
+                            errorBody.Contains("thinking", StringComparison.OrdinalIgnoreCase))
+                        {
+                            ollamaNoThinkModels.TryAdd(config.ModelName, 0);
+                            sendThink = false;
+                            continue;
+                        }
+                        return $"[ERROR] Translation Failed: HTTP Error - {response.StatusCode}";
+                    }
+
+                    var sb = new StringBuilder();
+                    try
+                    {
+                        await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token);
+                        using var reader = new StreamReader(stream, Encoding.UTF8);
+                        while (true)
+                        {
+                            string? line = await reader.ReadLineAsync(timeoutCts.Token);
+                            if (line == null)
+                                break;
+                            if (string.IsNullOrWhiteSpace(line))
+                                continue;
+
+                            using var doc = JsonDocument.Parse(line);
+                            var root = doc.RootElement;
+                            if (root.TryGetProperty("error", out var errProp))
+                                return $"[ERROR] Translation Failed: {errProp.GetString()}";
+                            if (root.TryGetProperty("message", out var msgProp) &&
+                                msgProp.TryGetProperty("content", out var contentProp))
+                            {
+                                sb.Append(contentProp.GetString());
+                            }
+                            if (root.TryGetProperty("done", out var doneProp) && doneProp.GetBoolean())
+                                break;
+                        }
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        return $"[ERROR] Translation Failed: The request was canceled due to timeout (> {TimeoutSeconds} seconds), " +
+                               $"please use a faster API or check network connection.";
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        return $"[ERROR] Translation Failed: {ex.Message}";
+                    }
+
+                    return RegexPatterns.ModelThinking().Replace(sb.ToString(), "");
+                }
             }
 
-            if (response.IsSuccessStatusCode)
-            {
-                string responseString = await response.Content.ReadAsStringAsync();
-                var responseObj = JsonSerializer.Deserialize<OllamaConfig.Response>(responseString);
-                var output = responseObj.message.content;
-                return RegexPatterns.ModelThinking().Replace(output, "");
-            }
-            else
-                return $"[ERROR] Translation Failed: HTTP Error - {response.StatusCode}";
+            return "[ERROR] Translation Failed: Exhausted retries";
         }
 
         public static async Task<string> LMStudio(string text, CancellationToken token = default)

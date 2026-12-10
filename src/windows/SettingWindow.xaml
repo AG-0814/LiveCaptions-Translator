@@ -351,6 +351,46 @@
                                                     FontSize="13.3"
                                                     Text="{Binding [Ollama].ApiUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                             </StackPanel>
+                                            <StackPanel
+                                                Grid.Row="1"
+                                                Grid.Column="1"
+                                                Margin="15,10,0,0"
+                                                Orientation="Horizontal">
+                                                <StackPanel Margin="0,0,10,0" Orientation="Vertical">
+                                                    <ui:TextBlock
+                                                        Margin="2.5,0,0,5"
+                                                        Text="Num Ctx"
+                                                        ToolTip="Ollama context window (options.num_ctx). Default 1024 saves shared VRAM; set 0 for model default." />
+                                                    <ui:NumberBox
+                                                        Width="95"
+                                                        Height="30"
+                                                        Padding="8,4,8,7"
+                                                        ClearButtonEnabled="False"
+                                                        FontSize="13.3"
+                                                        LargeChange="512"
+                                                        Maximum="32768"
+                                                        Minimum="0"
+                                                        SmallChange="256"
+                                                        Value="{Binding [Ollama].NumCtx, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                </StackPanel>
+                                                <StackPanel Orientation="Vertical">
+                                                    <ui:TextBlock
+                                                        Margin="2.5,0,0,5"
+                                                        Text="Max Tokens"
+                                                        ToolTip="Ollama output cap (options.num_predict). Default 128 prevents runaway loops; set 0 for unlimited." />
+                                                    <ui:NumberBox
+                                                        Width="95"
+                                                        Height="30"
+                                                        Padding="8,4,8,7"
+                                                        ClearButtonEnabled="False"
+                                                        FontSize="13.3"
+                                                        LargeChange="64"
+                                                        Maximum="2048"
+                                                        Minimum="0"
+                                                        SmallChange="32"
+                                                        Value="{Binding [Ollama].NumPredict, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                </StackPanel>
+                                            </StackPanel>
                                         </Grid>
                                     </StackPanel>
                                 </ui:Card>

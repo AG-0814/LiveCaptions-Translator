@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace LiveCaptionsTranslator.models
 {
     // Reasoning/thinking for all LLMs is disabled or minimal to reduce response time.
@@ -44,9 +46,15 @@ namespace LiveCaptionsTranslator.models
         public class Options
         {
             public double temperature { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            public int? num_ctx { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            public int? num_predict { get; set; }
         }
 
-        public bool think { get; set; } = false;
+        // Null omits `think` so non-thinking models (e.g. translategemma, HY-MT) do not return HTTP 400.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? think { get; set; } = false;
         public Options options { get; set; } = new() { temperature = temperature };
     }
 

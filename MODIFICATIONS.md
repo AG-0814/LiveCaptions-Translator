@@ -20,23 +20,42 @@ sentence-ending punctuation.
 - A dot right after a digit (`2.5%`) is treated as a decimal point, not a sentence end.
 - Heads that would be shorter than the minimum, and punctuation-only segments, are not sent.
 
-**Translation queue** (`src/models/TranslationTaskQueue.cs`)
+**Translation queue** (`src/models/TranslationTaskQueue.cs`, `src/Translator.cs`)
 
-- A finished later translation no longer cancels earlier complete sentences; only earlier partial ones.
-  Previously a long sentence could be dropped whenever a short one after it finished first.
+- Single-slot serialized worker: only one translation request is sent to the backend at a time, eliminating
+  concurrent request pile-ups and GPU thrashing on local Ollama models.
+- Two-stage timeout separation:
+  - Queue-wait limit (`MaxQueueWaitSeconds`, default 10 s, bounded to 4 complete sentences) drops stale queued
+    sentences **before** inference starts (zero GPU cost) and logs `[SKIPPED]` so the original transcript is kept.
+  - Inference timeout (`TranslateTimeout`, 5–30 s) now measures pure inference time once the request enters the
+    single active slot.
+- Complete sentences (EOS or force-split heads) always take priority over partial previews, discard waiting
+  partials, and preempt any in-flight partial translation.
+- Partial previews occupy a single replaceable slot (never queue up).
+- Optional `Complete Only` toggle (`CompleteSentencesOnly`) skips mid-speech partial previews (`syncCount`)
+  while still flushing trailing unpunctuated speech once after a pause (`MaxIdleInterval`).
+- Thread-safe `ConcurrentQueue` hand-off between `SyncLoop` and `TranslateLoop`, plus prompt-echo sanitization.
 
-**Ollama** (`src/models/TranslateAPIConfig.cs`)
+**Ollama** (`src/models/TranslateAPIConfig.cs`, `src/models/RequestData.cs`, `src/apis/TranslateAPI.cs`)
 
 - `keep_alive` defaults to -1, so the model is not unloaded after 10 idle minutes.
 - `load_duration` is a `long`; loads over about 2 seconds used to fail with an Int32 conversion error.
-- The temperature setting is sent inside `options` (`src/models/RequestData.cs`). Ollama's native
-  `/api/chat` ignores a top-level `temperature`, so the setting had no effect before.
+- Sampling and resource limits are sent inside `options`: `temperature`, `num_ctx` (default `1024`, auto-raised
+  to `2048` when `ContextAware` is enabled), and `num_predict` (default `128`), configurable in API Setting.
+- Uses streaming (`stream: true`) with per-request `HttpRequestMessage` so timeout/preemption cancels Ollama
+  generation immediately and avoids mutating shared `HttpClient.DefaultRequestHeaders`.
+- Conditional `think: false` with automatic HTTP 400 fallback cache: disables CoT for thinking models (e.g.
+  `qwen3`) while remaining compatible with non-thinking models (e.g. `translategemma:4b`, `HY-MT1.5-1.8B`).
+- Native single-user-turn prompt formatting when the model name contains `translategemma`.
+- Multi-line `<think>...</think>` stripping (`RegexOptions.Singleline`).
 
-**Settings** (`src/models/Setting.cs`, `src/pages/SettingPage.xaml`, `src/apis/TranslateAPI.cs`)
+**Settings** (`src/models/Setting.cs`, `src/pages/SettingPage.xaml`, `src/windows/SettingWindow.xaml`, `src/apis/TranslateAPI.cs`)
 
 - The API Interval slider goes up to 30 and shows its value.
-- A new API Timeout slider (5–30 s, default 12 s, `TranslateTimeout` in `setting.json`) replaces the fixed
-  8-second HttpClient timeout. It is applied per request by a `DelegatingHandler`.
+- API Timeout slider (5–30 s, default 12 s, `TranslateTimeout`) for pure inference timeout.
+- New `Complete Only` toggle (`CompleteSentencesOnly`) and `Queue Limit (s)` box (`MaxQueueWaitSeconds`, 3–30 s).
+- `MaxIdleInterval` is now writable from `setting.json`.
+- Ollama API Setting adds `Num Ctx` and `Max Tokens` (`NumPredict`) controls.
 
 ## Recommended prompt for local models
 

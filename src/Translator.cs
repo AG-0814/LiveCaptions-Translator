@@ -16,7 +16,7 @@ namespace LiveCaptionsTranslator
         private static Caption? caption = null;
         private static Setting? setting = null;
 
-        private static readonly Queue<string> pendingTextQueue = new();
+        private static readonly ConcurrentQueue<string> pendingTextQueue = new();
         private static readonly TranslationTaskQueue translationTaskQueue = new();
 
         // Raw prefix of the current sentence that has already been force-split and sent.
@@ -210,8 +210,10 @@ namespace LiveCaptionsTranslator
                     idleCount++;
 
                 // `TranslateFlag` determines whether this sentence should be translated.
-                // When `OriginalCaption` remains unchanged, `idleCount` +1; when `OriginalCaption` changes, `MaxSyncInterval` +1.
-                if (syncCount > Setting.MaxSyncInterval ||
+                // When `OriginalCaption` remains unchanged, `idleCount` +1; when `OriginalCaption` changes, `syncCount` +1.
+                // In `CompleteSentencesOnly` mode, skip mid-speech partial previews (`syncCount`), but still flush
+                // once after a pause (`idleCount == MaxIdleInterval`) so an unpunctuated trailing phrase is not stranded.
+                if ((!Setting.CompleteSentencesOnly && syncCount > Setting.MaxSyncInterval) ||
                     idleCount == Setting.MaxIdleInterval)
                 {
                     syncCount = 0;
@@ -256,9 +258,8 @@ namespace LiveCaptionsTranslator
                 }
 
                 // Translate
-                if (pendingTextQueue.Count > 0)
+                if (pendingTextQueue.TryDequeue(out var originalSnapshot))
                 {
-                    var originalSnapshot = pendingTextQueue.Dequeue();
                     // Complete sentences (EOS or force-split heads) must not be cancelled by later partial ones.
                     bool isComplete = forcedSegments.TryRemove(originalSnapshot, out _) ||
                                       Array.IndexOf(TextUtil.PUNC_EOS, originalSnapshot[^1]) != -1;
@@ -273,8 +274,7 @@ namespace LiveCaptionsTranslator
                         // Fillers only add noise such as "uh" or "Hmm" to the translation.
                         string textToTranslate = SplitRules.RemoveFillers(originalSnapshot);
                         if (!string.IsNullOrWhiteSpace(textToTranslate))
-                            translationTaskQueue.Enqueue(token => Task.Run(
-                                () => Translate(textToTranslate, token), token), originalSnapshot, isComplete);
+                            translationTaskQueue.Enqueue(token => Translate(textToTranslate, token), originalSnapshot, isComplete);
                     }
                 }
 
@@ -339,7 +339,7 @@ namespace LiveCaptionsTranslator
                 else
                 {
                     translatedText = await TranslateAPI.TranslateFunction(text, token);
-                    translatedText = translatedText.Replace("🔤", "");
+                    translatedText = SanitizeTranslation(translatedText);
                 }
 
                 if (sw != null)
@@ -358,6 +358,21 @@ namespace LiveCaptionsTranslator
             }
 
             return (translatedText, isChoke);
+        }
+
+        private static string SanitizeTranslation(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return string.Empty;
+            string cleaned = text.Replace("🔤", "").Replace("\r\n", " ").Replace("\n", " ").Trim();
+            // Guard against small local models echoing system prompt instructions into live subtitles.
+            if (cleaned.StartsWith("You are a subtitle translator", StringComparison.OrdinalIgnoreCase) ||
+                cleaned.StartsWith("Translate the text inside", StringComparison.OrdinalIgnoreCase) ||
+                cleaned.StartsWith("You are a professional ", StringComparison.OrdinalIgnoreCase))
+            {
+                return "[WARNING] Model echoed prompt instructions (skipped)";
+            }
+            return cleaned;
         }
 
         public static async Task Log(string originalText, string translatedText,
